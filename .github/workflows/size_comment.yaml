@@ -25,9 +25,9 @@ concurrency:
 
 jobs:
   comment:
-    # Only runs of build.yaml; a run that built nothing, for another label, has
-    # no report.
-    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/build.yaml' && github.event.workflow_run.conclusion != 'skipped' }}
+    # Only runs of build.yaml. A run that built nothing, for another label, has
+    # no report, and one that waits for approval completes again once it runs.
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/build.yaml' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

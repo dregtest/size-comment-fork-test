@@ -22,8 +22,8 @@ tools/size_report.py writes, and the comment is built from the fields of those
 lines with each name and path in a code span, so a report cannot put a
 mention, an issue reference, an outside link or HTML into the comment. A
 report with any other line is left out, with a note. The numbers are still
-those of the pull request's build, and the comment warns when the pull request
-changes the code that makes them.
+those of the pull request's build, and the comment says so when the pull
+request changes .github/workflows/build.yaml or tools/size_report.py.
 
 A pull request gets a comment when a size changed, when a report could not be
 read or shows no table, or when the label "size report" asked for it. Once it
@@ -56,7 +56,7 @@ FILES = (".github/workflows/build.yaml", "tools/size_report.py")
 # The API lists at most this many files of a pull request.
 MAX_FILES = 3000
 
-# A report holds under 100 lines of under 200 characters, its zip under 2 KB.
+# An honest report has under 100 lines and zips to under 2 KB.
 MAX_ZIP = 64 * 1024
 MAX_BYTES = 48 * 1024
 MAX_LINES = 200
@@ -211,20 +211,19 @@ def comment_body(env, run_url, reports, changed_files, all_files=True):
     intro = [f"<!-- size-report run={env['RUN_ID']} head={env['HEAD_SHA']} -->"]
     if not reports:
         intro.append(f"No size report for `{head}`: [this CMake run]({run_url}) ended with "
-                     f"`{env['CONCLUSION']}` before it made one.")
+                     f"`{env['CONCLUSION']}` and saved none.")
     else:
         intro.append(f"Size report for `{head}` from [this CMake run]({run_url}), which built the "
-                     "pull request's own code. This comment is updated after each push.")
+                     "pull request's own code. Each later run of the pull request updates this comment.")
         if env["CONCLUSION"] != "success":
-            intro.append(f"The run ended with `{env['CONCLUSION']}`: a platform whose job did not "
-                         "finish has no report here.")
+            intro.append(f"The run ended with `{env['CONCLUSION']}`.")
         if changed_files:
             intro.append(f"This pull request changes {code(changed_files)}, the code that made "
                          "these numbers.")
         elif not all_files:
             intro.append(f"This pull request changes more than {MAX_FILES} files, so this comment "
                          f"cannot tell whether it changes {code(FILES)}.")
-    intro.append(f"A maintainer can run it again against the current main with the label `{LABEL}`.")
+    intro.append(f"A maintainer can make a new report with the label `{LABEL}`.")
     sections = []
     for platform in sorted(reports):
         report, reason = reports[platform]
@@ -307,9 +306,12 @@ def read_reports(repo, run_id):
     newest = {}
     for artifact in listing["artifacts"]:
         match = ARTIFACT.fullmatch(artifact["name"])
-        # The newest artifact of a name counts, should a run list two.
-        if match and artifact["id"] > newest.get(match.group(1), {"id": -1})["id"]:
-            newest[match.group(1)] = artifact
+        # A job run again keeps the artifacts of both attempts, and the ids of
+        # artifacts are not in time order: the one created last counts.
+        key = (artifact.get("created_at") or "", artifact["id"])
+        if match and key > newest.get(match.group(1), ((), None))[0]:
+            newest[match.group(1)] = (key, artifact)
+    newest = {platform: artifact for platform, (_, artifact) in newest.items()}
     reports = {}
     for platform in sorted(newest)[:MAX_PLATFORMS]:
         artifact = newest[platform]
@@ -335,7 +337,7 @@ def run_env():
         "HEAD_SHA": r"[0-9a-f]{40}",
         # Empty when the event has no head repository.
         "HEAD_OWNER": r"[A-Za-z0-9-]*",
-        "HEAD_BRANCH": r".+",
+        "HEAD_BRANCH": r".*",
     }
     env = {}
     for key, pattern in patterns.items():
@@ -385,16 +387,15 @@ def main():
 
     env = run_env()
     repo = env["GITHUB_REPOSITORY"]
-    if env["CONCLUSION"] == "skipped":
-        print("The run built nothing: nothing to post.")
+    # skipped: another label; action_required: a run that waits for approval,
+    # whose approved attempt completes again.
+    if env["CONCLUSION"] in ("skipped", "action_required"):
+        print(f"The run ended with {env['CONCLUSION']}: nothing to post.")
         return
-    if not env["HEAD_OWNER"]:
-        print("The run has no head repository: nothing to post.")
+    if not env["HEAD_OWNER"] or not env["HEAD_BRANCH"]:
+        print("The run has no head repository or branch: nothing to post.")
         return
     reports = read_reports(repo, env["RUN_ID"])
-    if not reports and env["CONCLUSION"] == "success":
-        print("The run saved no size report: nothing to post.")
-        return
     pull = find_pull(repo, env["HEAD_OWNER"], env["HEAD_BRANCH"], env["HEAD_SHA"])
     if pull is None:
         print(f"No open pull request into main has {env['HEAD_SHA'][:7]} as its head "
