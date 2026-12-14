@@ -33,6 +33,13 @@ the same head as it is, and a failed download stops the script before it
 changes anything. The label runs the CMake workflow again, and the script
 removes it when it handles a run of the current head.
 
+SIZE_REPORT_ONLY_WITH_LABEL in .github/workflows/build.yaml, read from the
+checkout of main, picks when the CMake workflow makes a report. false: on
+every push to a pull request. true: only while the pull request has the
+label, so the label stays until a run of the pull request's head makes a
+report; the script then posts every report it gets, and does nothing for a
+run that made none.
+
 GITHUB_REPOSITORY, GITHUB_SERVER_URL, RUN_ID, CONCLUSION, HEAD_SHA,
 HEAD_OWNER and HEAD_BRANCH describe the run. gh makes the API calls, with
 GH_TOKEN. --dry-run prints what the script would do and changes nothing.
@@ -53,6 +60,8 @@ BOT = "github-actions[bot]"
 # A comment edited on the web page comes back with CRLF line ends.
 MARKER = re.compile(r"<!-- size-report run=([0-9]{1,20}) head=([0-9a-f]{40}) -->\r?\n")
 FILES = (".github/workflows/build.yaml", "tools/size_report.py")
+SETTING = "SIZE_REPORT_ONLY_WITH_LABEL"
+BUILD_YAML = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, *FILES[0].split("/"))
 # The API lists at most this many files of a pull request.
 MAX_FILES = 3000
 
@@ -214,7 +223,7 @@ def comment_body(env, run_url, reports, changed_files, all_files=True):
                      f"`{env['CONCLUSION']}` and saved none.")
     else:
         intro.append(f"Size report for `{head}` from [this CMake run]({run_url}), which built the "
-                     "pull request's own code. Each later run of the pull request updates this comment.")
+                     "pull request's own code. A newer report replaces it here.")
         if env["CONCLUSION"] != "success":
             intro.append(f"The run ended with `{env['CONCLUSION']}`.")
         if changed_files:
@@ -347,6 +356,30 @@ def run_env():
     return env
 
 
+def only_with_label(path=None):
+    """The setting SIZE_REPORT_ONLY_WITH_LABEL of build.yaml: true, or false when it is not there.
+
+    The CMake workflow compares it with 'true' and ignores case. The script
+    takes true or false, in any case and quoted or not, and stops on anything
+    else, such as an expression it cannot work out, and when the file sets it
+    twice: the workflow would take the one nearest to its steps.
+    """
+    try:
+        with open(path or BUILD_YAML, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        sys.exit(f"size_comment: cannot read {FILES[0]}: {e.strerror}")
+    values = re.findall(rf"^[ \t]*{SETTING}[ \t]*:[ \t]*(\S*)", text, re.M)
+    if len(values) > 1:
+        sys.exit(f"size_comment: {FILES[0]} sets {SETTING} {len(values)} times")
+    if not values:
+        return False
+    match = re.fullmatch(r"""(["']?)(true|false)\1""", values[0], re.I)
+    if not match:
+        sys.exit(f"size_comment: {FILES[0]} sets {SETTING} to {values[0]!r}: write true or false")
+    return match.group(2).lower() == "true"
+
+
 def find_pull(repo, owner, branch, sha):
     """The open pull request into main whose head is SHA, or None.
 
@@ -387,6 +420,8 @@ def main():
 
     env = run_env()
     repo = env["GITHUB_REPOSITORY"]
+    label_only = only_with_label()
+    print(f"{SETTING}: {str(label_only).lower()}")
     # skipped: another label; action_required: a run that waits for approval,
     # whose approved attempt completes again.
     if env["CONCLUSION"] in ("skipped", "action_required"):
@@ -396,6 +431,10 @@ def main():
         print("The run has no head repository or branch: nothing to post.")
         return
     reports = read_reports(repo, env["RUN_ID"])
+    # Only a run for the label makes a report, so the label stays for the next one.
+    if label_only and not reports:
+        print(f"The run made no size report, and {SETTING} is true: nothing to post.")
+        return
     pull = find_pull(repo, env["HEAD_OWNER"], env["HEAD_BRANCH"], env["HEAD_SHA"])
     if pull is None:
         print(f"No open pull request into main has {env['HEAD_SHA'][:7]} as its head "
@@ -414,7 +453,8 @@ def main():
     changed = any(has_change(report) for report in parsed)
     unknown = any(not report["regions"] for report in parsed)
     failed = len(parsed) < len(reports)
-    if comment is None and not (changed or unknown or failed or labels):
+    # With the setting true, a report exists because the label asked for it.
+    if comment is None and not (label_only or changed or unknown or failed or labels):
         print(f"#{number}: no size change and no comment yet: nothing to post.")
         return
     run_url = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['RUN_ID']}"

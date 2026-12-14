@@ -31,10 +31,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+    # The script reads SIZE_REPORT_ONLY_WITH_LABEL from main's build.yaml.
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
-        sparse-checkout: tools/size_comment.py
+        sparse-checkout: |
+          tools/size_comment.py
+          .github/workflows/build.yaml
         sparse-checkout-cone-mode: false
 
     # The values of the event go through the environment, never into the

@@ -1,17 +1,24 @@
 name: CMake
 
-# A stand-in for the CMake workflow of BusPirate5-firmware with the same
-# events, the same job if: and the same step that saves the size report. The
-# report is copied from reports/ instead of being made from two firmware builds.
+# A stand-in for the CMake workflow of BusPirate5-firmware, with its events,
+# its job if:, its setting SIZE_REPORT_ONLY_WITH_LABEL (set to true here)
+# and its steps that decide on and save the size report. The report is
+# copied from reports/ instead of being made from two firmware builds.
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
     # Adding the label "size report" to a pull request runs the workflow
-    # again, so its size report is made against the current main.
+    # again, for a new size report.
     types: [ opened, synchronize, reopened, labeled ]
   workflow_dispatch:
+
+env:
+  # When a pull request gets a size report. false: on every push. true:
+  # only while it has the label "size report", which size_comment.yaml
+  # removes once the report is posted.
+  SIZE_REPORT_ONLY_WITH_LABEL: true
 
 jobs:
   build:
@@ -27,8 +34,14 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    # Decides for the two size report steps below.
+    - name: Size report wanted
+      id: wanted
+      if: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' && (env.SIZE_REPORT_ONLY_WITH_LABEL != 'true' || github.event.action == 'labeled' || contains(github.event.pull_request.labels.*.name, 'size report')) }}
+      run: echo "This run makes a size report."
+
     - name: Size report
-      if: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' }}
+      if: ${{ steps.wanted.outcome == 'success' }}
       continue-on-error: true
       run: |
         cp reports/${{ matrix.board }}.md size_report.md
@@ -36,7 +49,7 @@ jobs:
 
     # The workflow size_comment.yaml posts it on the pull request.
     - name: Save the size report
-      if: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' }}
+      if: ${{ steps.wanted.outcome == 'success' }}
       continue-on-error: true
       uses: actions/upload-artifact@v4
       with:
