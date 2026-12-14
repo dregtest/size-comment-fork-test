@@ -17,15 +17,17 @@ permissions:
   pull-requests: write
 
 # One run at a time for each pull request branch, all of them queued, so that
-# two runs never write the comment at once.
+# two runs never write the comment at once. The id of a repository stays when
+# it is renamed.
 concurrency:
-  group: size-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  group: size-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
   queue: max
 
 jobs:
   comment:
-    # A run that built nothing, for another label, has no report.
-    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'skipped' }}
+    # Only runs of build.yaml; a run that built nothing, for another label, has
+    # no report.
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/build.yaml' && github.event.workflow_run.conclusion != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -28,8 +28,10 @@ changes the code that makes them.
 A pull request gets a comment when a size changed, when a report could not be
 read or shows no table, or when the label "size report" asked for it. Once it
 has one, each later run of its current head updates it, unless the comment
-already holds a newer run. The label runs the CMake workflow again, and the
-script removes it when it handles a run of the current head.
+already holds a newer run. A run that made no report leaves a comment about
+the same head as it is, and a failed download stops the script before it
+changes anything. The label runs the CMake workflow again, and the script
+removes it when it handles a run of the current head.
 
 GITHUB_REPOSITORY, GITHUB_SERVER_URL, RUN_ID, CONCLUSION, HEAD_SHA,
 HEAD_OWNER and HEAD_BRANCH describe the run. gh makes the API calls, with
@@ -48,8 +50,11 @@ import zipfile
 
 LABEL = "size report"
 BOT = "github-actions[bot]"
-MARKER = re.compile(r"<!-- size-report run=([0-9]{1,20}) -->\n")
+# A comment edited on the web page comes back with CRLF line ends.
+MARKER = re.compile(r"<!-- size-report run=([0-9]{1,20}) head=([0-9a-f]{40}) -->\r?\n")
 FILES = (".github/workflows/build.yaml", "tools/size_report.py")
+# The API lists at most this many files of a pull request.
+MAX_FILES = 3000
 
 # A report holds under 100 lines of under 200 characters, its zip under 2 KB.
 MAX_ZIP = 64 * 1024
@@ -68,7 +73,7 @@ REGION = r"[A-Za-z0-9_]{1,32}"
 BYTES = r"(?:-|[0-9]{1,12})"
 CHANGE = r"(?:-|0|[+-][0-9]{1,12})"
 SHA = r"[0-9a-f]{7,40}"
-SYMBOL = r"`[A-Za-z0-9_.$]{1,256}`"
+SYMBOL = r"`[A-Za-z0-9_.]{1,256}`"
 PATH = r"[A-Za-z0-9_./+@~-]{1,200}"
 USE = r"[0-9]{1,6}\.[0-9]{2}% of [0-9]{1,12} (?:B|KiB|MiB|GiB)"
 
@@ -106,15 +111,19 @@ LINES = [(kind, re.compile(pattern)) for kind, pattern in (
 )]
 
 
+class Refused(Exception):
+    """A report that the comment leaves out; the message says why."""
+
+
 def parse_report(text, platform):
-    """The fields of one size_report.md; ValueError if a line has no expected shape."""
+    """The fields of one size_report.md; Refused if a line has no expected shape."""
     lines = text.split("\n")
     if lines[-1] == "":
         lines.pop()
     if not lines or lines[0] != f"### Size report for {platform}":
-        raise ValueError(f"its first line is not the title of {platform}")
+        raise Refused(f"its first line is not the title of `{platform}`")
     if len(lines) > MAX_LINES:
-        raise ValueError(f"it has more than {MAX_LINES} lines")
+        raise Refused(f"it has more than {MAX_LINES} lines")
     report = {"base": None, "notes": [], "only_in": [], "regions": [], "unchanged": None,
               "symbols": None, "hidden": None}
     for number, line in enumerate(lines[1:], 2):
@@ -123,11 +132,11 @@ def parse_report(text, platform):
             if match:
                 break
         else:
-            raise ValueError(f"line {number} is not one that the workflow writes")
+            raise Refused(f"line {number} is not one that the workflow writes")
         fields = match.groupdict()
         once = {"base": "base", "unchanged": "unchanged", "symbols": "symbols", "hidden": "hidden"}
         if kind in once and report[once[kind]] is not None:
-            raise ValueError(f"line {number} repeats a line that comes once")
+            raise Refused(f"line {number} repeats a line that comes once")
         if kind == "base":
             report["base"] = (fields["base"], fields["merge"])
         elif kind == "note":
@@ -144,13 +153,13 @@ def parse_report(text, platform):
             report["symbols"] = []
         elif kind == "symbol":
             if report["symbols"] is None:
-                raise ValueError(f"line {number} is a symbol row before its heading")
+                raise Refused(f"line {number} is a symbol row before its heading")
             fields["names"] = [n.strip("`") for n in fields["names"].split(", ")]
             report["symbols"].append(fields)
         elif kind == "hidden":
             report["hidden"] = line
         if len(report["regions"]) + len(report["symbols"] or []) > MAX_ROWS:
-            raise ValueError(f"it has more than {MAX_ROWS} rows")
+            raise Refused(f"it has more than {MAX_ROWS} rows")
     return report
 
 
@@ -166,7 +175,7 @@ def code(names):
 
 def render(platform, report):
     """The lines of one report for the comment, every name and path in a code span."""
-    out = [f"### Size report for {platform}", ""]
+    out = [f"### Size report for `{platform}`", ""]
     if report["base"]:
         base, merge = report["base"]
         out += [f"Base: main at `{base}`. PR: this PR merged into main, `{merge}`. "
@@ -196,28 +205,31 @@ def render(platform, report):
     return out[:-1]
 
 
-def comment_body(env, run_url, reports, changed_files):
+def comment_body(env, run_url, reports, changed_files, all_files=True):
     """The comment for a run: its reports, or a note when the run made none."""
     head = env["HEAD_SHA"][:7]
-    intro = [f"<!-- size-report run={env['RUN_ID']} -->"]
+    intro = [f"<!-- size-report run={env['RUN_ID']} head={env['HEAD_SHA']} -->"]
     if not reports:
         intro.append(f"No size report for `{head}`: [this CMake run]({run_url}) ended with "
                      f"`{env['CONCLUSION']}` before it made one.")
     else:
-        intro.append(f"Size report for `{head}`, from [this CMake run]({run_url}). "
-                     "This comment is updated after each push.")
+        intro.append(f"Size report for `{head}` from [this CMake run]({run_url}), which built the "
+                     "pull request's own code. This comment is updated after each push.")
         if env["CONCLUSION"] != "success":
             intro.append(f"The run ended with `{env['CONCLUSION']}`: a platform whose job did not "
                          "finish has no report here.")
         if changed_files:
             intro.append(f"This pull request changes {code(changed_files)}, the code that made "
                          "these numbers.")
+        elif not all_files:
+            intro.append(f"This pull request changes more than {MAX_FILES} files, so this comment "
+                         f"cannot tell whether it changes {code(FILES)}.")
     intro.append(f"A maintainer can run it again against the current main with the label `{LABEL}`.")
     sections = []
     for platform in sorted(reports):
         report, reason = reports[platform]
         sections += [""] + (render(platform, report) if report else [
-            f"### Size report for {platform}", "",
+            f"### Size report for `{platform}`", "",
             f"Not shown here, because {reason}. The summary page of the run has it."])
     body = "\n".join(intro + sections) + "\n"
     if len(body) > MAX_COMMENT:
@@ -236,54 +248,66 @@ def gh(args, data=None):
 
 
 def gh_bytes(args, limit):
-    """The bytes gh api prints for ARGS; ValueError past LIMIT bytes."""
+    """The bytes gh api prints for ARGS; Refused past LIMIT bytes.
+
+    A failed download raises CalledProcessError: the report may be fine, so
+    the script stops and leaves the comment as it is.
+    """
     proc = subprocess.Popen(["gh", "api"] + args, stdout=subprocess.PIPE)
     data = proc.stdout.read(limit + 1)
     if len(data) > limit:
         proc.kill()
         proc.wait()
-        raise ValueError(f"it is longer than {limit} bytes")
+        raise Refused(f"its artifact is longer than {limit} bytes")
     if proc.wait():
-        raise ValueError("it could not be downloaded")
+        raise subprocess.CalledProcessError(proc.returncode, ["gh", "api"] + args)
     return data
 
 
 def gh_lines(args):
     """One JSON value a line, as gh api --paginate --jq '... | @json' prints them."""
-    return [json.loads(line) for line in gh(args).splitlines() if line]
+    # split("\n"), as str.splitlines() also splits at U+2028 inside a JSON string.
+    return [json.loads(line) for line in gh(args).split("\n") if line]
 
 
 def read_zip(data):
     """The text of size_report.md in an artifact zip, read in memory.
 
-    ValueError when the zip has no size_report.md, or it is too long or not ASCII.
+    Refused when the zip has no size_report.md, or it is too long, packed in
+    another way than the upload client packs it, or not ASCII.
     """
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         info = archive.getinfo("size_report.md")
+        # zipfile caps the output of deflate only, so no other method is read.
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise Refused("its size_report.md is neither stored nor deflated")
         if info.file_size > MAX_BYTES:
-            raise ValueError(f"its size_report.md is longer than {MAX_BYTES} bytes")
+            raise Refused(f"its size_report.md is longer than {MAX_BYTES} bytes")
         with archive.open(info) as f:
             text = f.read(MAX_BYTES + 1)
-    except ValueError:
+    except Refused:
         raise
     except Exception:
-        raise ValueError("it is not a zip with a size_report.md") from None
+        raise Refused("it is not a zip with a size_report.md") from None
     if len(text) > MAX_BYTES:
-        raise ValueError(f"its size_report.md is longer than {MAX_BYTES} bytes")
+        raise Refused(f"its size_report.md is longer than {MAX_BYTES} bytes")
     try:
         return text.decode("ascii")
     except UnicodeDecodeError:
-        raise ValueError("it holds a character that is not ASCII") from None
+        raise Refused("it holds a character that is not ASCII") from None
 
 
 def read_reports(repo, run_id):
-    """{platform: (report, None)} for each report that passes, (None, reason) for the others."""
+    """{platform: (report, None)} for each report that passes, (None, reason) for the others.
+
+    One page of the run's artifacts is read: a run of the workflow makes a few.
+    """
+    listing = json.loads(gh([f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"]))
     newest = {}
-    for artifact in gh_lines(["--paginate", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
-                              "--jq", ".artifacts[] | {id, name, size_in_bytes, expired} | @json"]):
+    for artifact in listing["artifacts"]:
         match = ARTIFACT.fullmatch(artifact["name"])
-        # Of two artifacts with one name, the newest is the one of the last attempt.
+        # The newest artifact of a name counts, should a run list two.
         if match and artifact["id"] > newest.get(match.group(1), {"id": -1})["id"]:
             newest[match.group(1)] = artifact
     reports = {}
@@ -291,12 +315,12 @@ def read_reports(repo, run_id):
         artifact = newest[platform]
         try:
             if artifact["expired"]:
-                raise ValueError("its artifact has expired")
+                raise Refused("its artifact has expired")
             if artifact["size_in_bytes"] > MAX_ZIP:
-                raise ValueError(f"its artifact is larger than {MAX_ZIP} bytes")
+                raise Refused(f"its artifact is larger than {MAX_ZIP} bytes")
             text = read_zip(gh_bytes([f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"], MAX_ZIP))
             reports[platform] = (parse_report(text, platform), None)
-        except ValueError as e:
+        except Refused as e:
             reports[platform] = (None, str(e))
     return reports
 
@@ -337,22 +361,21 @@ def find_pull(repo, owner, branch, sha):
 
 
 def find_comment(repo, number):
-    """(id, body, run id) of the comment this script made on the pull request, or None."""
+    """(id, body, run id, head) of the comment this script made on the pull request, or None."""
     for comment in gh_lines(["--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
                              "--jq", f'.[] | select(.user.login == "{BOT}") | {{id, body}} | @json']):
         match = MARKER.match(comment["body"])
         if match:
-            return comment["id"], comment["body"], int(match.group(1))
+            return comment["id"], comment["body"], int(match.group(1)), match.group(2)
     return None
 
 
 def measuring_files(repo, number):
-    """The files of FILES that the pull request changes, renames or deletes."""
-    touched = set()
-    for names in gh_lines(["--paginate", f"repos/{repo}/pulls/{number}/files?per_page=100",
-                           "--jq", '.[] | [.filename, .previous_filename // ""] | @json']):
-        touched.update(names)
-    return [name for name in FILES if name in touched]
+    """(the files of FILES that the pull request changes, renames or deletes, whether the list was whole)."""
+    entries = gh_lines(["--paginate", f"repos/{repo}/pulls/{number}/files?per_page=100",
+                        "--jq", '.[] | [.filename, .previous_filename // ""] | @json'])
+    touched = {name for names in entries for name in names}
+    return [name for name in FILES if name in touched], len(entries) < MAX_FILES
 
 
 def main():
@@ -382,22 +405,27 @@ def main():
     if comment and comment[2] > int(env["RUN_ID"]):
         print(f"#{number}: comment {comment[0]} holds the newer run {comment[2]}: nothing to post.")
         return
+    if not reports and comment and comment[3] == env["HEAD_SHA"]:
+        print(f"#{number}: the run made no report; comment {comment[0]} keeps the report of this head.")
+        return
     labels = [label["name"] for label in pull["labels"] if label["name"].casefold() == LABEL]
     parsed = [report for report, _ in reports.values() if report]
     changed = any(has_change(report) for report in parsed)
     unknown = any(not report["regions"] for report in parsed)
     failed = len(parsed) < len(reports)
+    if comment is None and not (changed or unknown or failed or labels):
+        print(f"#{number}: no size change and no comment yet: nothing to post.")
+        return
     run_url = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['RUN_ID']}"
-    body = comment_body(env, run_url, reports, measuring_files(repo, number) if reports else [])
+    files, all_files = measuring_files(repo, number) if reports else ([], True)
+    body = comment_body(env, run_url, reports, files, all_files)
 
     def act(what, api_args, data=None):
         if not args.dry_run:
             gh(api_args, data)
         print(f"#{number}: {what}" + (" (dry run)" if args.dry_run else ""))
 
-    if comment is None and not (changed or unknown or failed or labels):
-        print(f"#{number}: no size change and no comment yet: nothing to post.")
-    elif comment is None:
+    if comment is None:
         act("comment created", ["-X", "POST", f"repos/{repo}/issues/{number}/comments"], {"body": body})
     elif comment[1] != body:
         act(f"comment {comment[0]} updated",
