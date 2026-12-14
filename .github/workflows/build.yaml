@@ -1,0 +1,46 @@
+name: CMake
+
+# A stand-in for the CMake workflow of BusPirate5-firmware with the same
+# events, the same job if: and the same step that saves the size report. The
+# report is copied from reports/ instead of being made from two firmware builds.
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+    # Adding the label "size report" to a pull request runs the workflow
+    # again, so its size report is made against the current main.
+    types: [ opened, synchronize, reopened, labeled ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Any other label builds nothing.
+    if: ${{ github.event.action != 'labeled' || github.event.label.name == 'size report' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest ]
+        board: [ rp2040, rp2350 ]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Size report
+      if: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' }}
+      continue-on-error: true
+      run: |
+        cp reports/${{ matrix.board }}.md size_report.md
+        tee -a "$GITHUB_STEP_SUMMARY" < size_report.md
+
+    # The workflow size_comment.yaml posts it on the pull request.
+    - name: Save the size report
+      if: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: size-report-${{ matrix.board }}
+        path: size_report.md
+        retention-days: 7
+        if-no-files-found: ignore
