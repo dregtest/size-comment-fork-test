@@ -25,8 +25,9 @@ concurrency:
 
 jobs:
   comment:
-    # Only runs of build.yaml. A run that built nothing, for another label, has
-    # no report, and one that waits for approval completes again once it runs.
+    # Only runs of build.yaml (the script checks the path again: == here
+    # ignores case). A run that built nothing, for another label, has no
+    # report, and one that waits for approval completes again once it runs.
     if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/build.yaml' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -50,4 +51,5 @@ jobs:
         HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
         HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
       run: python3 -I tools/size_comment.py
