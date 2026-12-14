@@ -18,7 +18,7 @@ env:
   # When a pull request gets a size report. false: on every push. true:
   # only while it has the label "size report", which size_comment.yaml
   # removes once the report is posted.
-  SIZE_REPORT_ONLY_WITH_LABEL: false
+  SIZE_REPORT_ONLY_WITH_LABEL: True
 
 jobs:
   build:
