@@ -37,8 +37,8 @@ SIZE_REPORT_ONLY_WITH_LABEL in .github/workflows/build.yaml, read from the
 checkout of main, picks when the CMake workflow makes a report. false: on
 every push to a pull request. true: only while the pull request has the
 label, so the label stays until a run of the pull request's head makes a
-report; the script then posts every report it gets, and does nothing for a
-run that made none.
+report; the script then posts a report only while the label is there, and
+does nothing for a run that made none.
 
 GITHUB_REPOSITORY, GITHUB_SERVER_URL, RUN_ID, CONCLUSION, HEAD_SHA,
 HEAD_OWNER and HEAD_BRANCH describe the run. gh makes the API calls, with
@@ -449,12 +449,16 @@ def main():
         print(f"#{number}: the run made no report; comment {comment[0]} keeps the report of this head.")
         return
     labels = [label["name"] for label in pull["labels"] if label["name"].casefold() == LABEL]
+    # A pull request can set the setting false in its own build.yaml: it still
+    # gets a comment only through the label.
+    if label_only and not labels:
+        print(f"#{number}: no label \"{LABEL}\" on it, and {SETTING} is true: nothing to post.")
+        return
     parsed = [report for report, _ in reports.values() if report]
     changed = any(has_change(report) for report in parsed)
     unknown = any(not report["regions"] for report in parsed)
     failed = len(parsed) < len(reports)
-    # With the setting true, a report exists because the label asked for it.
-    if comment is None and not (label_only or changed or unknown or failed or labels):
+    if comment is None and not (changed or unknown or failed or labels):
         print(f"#{number}: no size change and no comment yet: nothing to post.")
         return
     run_url = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['RUN_ID']}"
