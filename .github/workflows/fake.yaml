@@ -1,0 +1,21 @@
+name: CMake
+
+# Test only: a second workflow with the name of build.yaml, which a pull
+# request can add. It uploads a forged report that the comment must not post.
+on:
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  forged:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Forge a report
+      run: sed 's/| 237464 | 237464 | 0 |/| 237464 | 999999 | +762535 |/' reports/rp2040.md > size_report.md
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: size-report-rp2040
+        path: size_report.md
